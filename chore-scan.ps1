@@ -82,6 +82,7 @@ if ([string]::IsNullOrWhiteSpace($Py) -or -not (Test-Path $Py)) {
 }
 
 # 1) 扫描（只读 git，生成 change_report.json / .md）
+$t0Scan = Get-Date
 & $Py -B $ScanPy
 if ($LASTEXITCODE -ne 0) { throw "scan_changes 扫描失败 (exit $LASTEXITCODE)" }
 
@@ -110,10 +111,23 @@ if ($report.add_targets -and $report.add_targets.Count -gt 0) {
   # （2026-10-24 实测：scan_changes 生成的改名描述含字面 " ，触发 pathspec '→' 报错）。
   $tmpMsg = Join-Path $env:TEMP ("chore-scan-commit-" + [guid]::NewGuid().ToString('N') + ".txt")
   [System.IO.File]::WriteAllText($tmpMsg, $report.commit_message, [System.Text.UTF8Encoding]::new($false))
+  # 自动/手动提交的身份区分（2026-11-11）：以 AutoTasks 身份提交（作者与提交者都改），
+  # 使 `git log --author=AutoTasks` 与 VS Code 作者列可一眼分辨。
+  # 环境变量在 finally 还原；本脚本提交之后不再调用 git，还原属保险。
+  $__aName = $env:GIT_AUTHOR_NAME;    $__aMail = $env:GIT_AUTHOR_EMAIL
+  $__cName = $env:GIT_COMMITTER_NAME; $__cMail = $env:GIT_COMMITTER_EMAIL
   try {
+    $env:GIT_AUTHOR_NAME     = 'AutoTasks'
+    $env:GIT_AUTHOR_EMAIL    = 'autotasks@local'
+    $env:GIT_COMMITTER_NAME  = 'AutoTasks'
+    $env:GIT_COMMITTER_EMAIL = 'autotasks@local'
     $commitOut = Invoke-GitText @('commit', '-F', $tmpMsg)
     if ($LASTEXITCODE -ne 0) { throw "git commit 失败 | $commitOut" }
   } finally {
+    $env:GIT_AUTHOR_NAME     = $__aName
+    $env:GIT_AUTHOR_EMAIL    = $__aMail
+    $env:GIT_COMMITTER_NAME  = $__cName
+    $env:GIT_COMMITTER_EMAIL = $__cMail
     Remove-Item $tmpMsg -Force -ErrorAction SilentlyContinue
   }
   $committed = $true
@@ -121,13 +135,22 @@ if ($report.add_targets -and $report.add_targets.Count -gt 0) {
 
 # 4) 追加一行运行总结（提交后按实际结果生成，避免“已提交却写待更新”）
 #    scan_changes.py 的 result_summary 只代表“扫描已识别”，不能直接当最终结果。
+#    2026-11-08 起：无变更日也写明「扫描了多少个差事、耗时多少」。
+#    原因：原来只写「今日无差事变更，未改动」，事后无法区分
+#    「任务跑了、当天确实没动任何差事」和「任务根本没跑」，排查时会误判成漏跑。
 $changedCount = @($report.add_targets | Where-Object { $_ }).Count
+$choreTotal = @(
+  Get-ChildItem (Join-Path $Vault '10_差事') -Directory -ErrorAction SilentlyContinue |
+    Where-Object { -not $_.Name.StartsWith('.') -and (Test-Path (Join-Path $_.FullName '差事进度.md')) }
+).Count
+$elapsed = [math]::Round(((Get-Date) - $t0Scan).TotalSeconds, 1)
+
 if ($changedCount -eq 0) {
-  $summary = '今日无差事变更，未改动'
+  $summary = "今日无差事变更，未改动（已扫描 $choreTotal 个差事、0 个待提交，耗时 ${elapsed}s）"
 } elseif ($committed) {
-  $summary = "今日 $changedCount 个差事变更，已更新并提交"
+  $summary = "今日 $changedCount 个差事变更，已更新并提交（扫描 $choreTotal 个，耗时 ${elapsed}s）"
 } else {
-  $summary = "今日 $changedCount 个差事变更，已更新（未提交）"
+  $summary = "今日 $changedCount 个差事变更，已更新（未提交；扫描 $choreTotal 个，耗时 ${elapsed}s）"
 }
 $line = "$(Get-Date -Format 'yyyy-MM-dd')  $summary"
 [System.IO.File]::AppendAllText($AutoLog, $line + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))

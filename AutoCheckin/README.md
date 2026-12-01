@@ -2,14 +2,14 @@
 
 > 三家各自独立、各自幂等（当天已成功则 no-op，绝不重复领取）。
 > 本地完成，凭据不外传；日志只记结果，不记 token。
-> 最后一次与代码对齐：**2026-11-01 17:45**（豆包 v4.1 / WorkBuddy v3.2 / TRAE 不变）
+> 最后一次与代码对齐：**2026-12-01 21:45**（豆包 v4.1 / WorkBuddy 上游 886d329 / TRAE 换 `L0NE-6` v1.2.4）
 
 ## 一、三家一览
 
 | 家 | 后端 | 需要 GUI 窗口吗 | 结果日志 | 成功判据 |
 |---|---|---|---|---|
 | WorkBuddy | `vendor/workbuddy-auto-signin/signin.py auto`（上游 88lin，MIT） | **不需要**。凭据靠 `ELECTRON_RUN_AS_NODE=1` 起一次性无窗口 helper 解密，跑完即退 | `WorkBuddy\checkin.log` | `result` ∈ `CLAIMED/ALREADY/INACTIVE` |
-| TRAE | `TraeWork\checkin.js`（读 storage.json 解密 token） | 不需要 | `AutoCheckin\checkin.log` | js 自身写 `[TRAE] [OK]` |
+| TRAE | `vendor/trae-checkin/trae_checkin.py`（上游 L0NE-6，v1.2.4，纯标准库） | 不需要 | `AutoCheckin\checkin.log` | `trae_task.ps1` 写 `[TRAE] [OK]` |
 | 豆包 | `vendor/doubao-cdp`（上游 bluechonk，MIT，npm 零依赖） | **需要客户端在线，但窗口进独立桌面**，你的桌面看不到、也不抢焦点 | `Doubao\checkin.log` | `result.status` ∈ `checked_in/already_checked_in/dry_run` |
 
 > ⚠️ **三家的"当天已签"守卫各看各的日志文件**，不是同一份。排障时先确认看的是哪个文件。
@@ -51,13 +51,19 @@ D:\AIAppData\AutoTasks\AutoCheckin\
 │   ├── workbuddy_checkin.ps1         v3.2：守卫 → 代理变量清理 → signin.py auto（失败重试 1 次）
 │   └── checkin.log                   WorkBuddy 结果（`[WorkBuddy]` 前缀）
 ├── TraeWork\
-│   ├── checkin.js                    TRAE 签到本体
-│   ├── trae_task.ps1                 守卫 → 跑 checkin.js
-│   └── run_checkin.cmd               手动入口（显示结果并停留）
+│   ├── trae_task.ps1                 守卫 → 多轮换号跑 python（凭据/判定/日志都在这一层）
+│   └── run_checkin.cmd               手动入口（显示结果并停留；`-q` 静默），内部转调 trae_task.ps1
 └── Doubao\
     ├── doubao_checkin.ps1            v4.1：守卫 → 互斥锁 → 独立桌面启动 → CDP 签到 → 收尾
     └── checkin.log                   豆包结果（`[Doubao]` 前缀）
 ```
+
+> `checkin.js` 已于 **2026-12-01 删除**：它只读 `accessToken`、没有续期能力，14 天必断（11-27 断签即此因），且其硬编码
+> node 路径指向已废弃的 `TRAE SOLO CN` 安装目录、根本跑不起来。要恢复只能 `git checkout -- AutoCheckin/TraeWork/checkin.js`，
+> 但恢复后也无法签到，仅作考古。
+>
+> 清理本目录前请先看 `..\docs\必须保留的文件说明.md`：`TraeWork\run_checkin.cmd` 是手动入口（不在
+> 自动化链路里，容易被误判成废弃脚本），删了就只能手打 `trae_task.ps1` 全路径。
 
 ## 五、豆包签到（v4.1，2026-11-01）
 
@@ -142,11 +148,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "D:\AIAppData\AutoTasks\Auto
 powershell -NoProfile -ExecutionPolicy Bypass -File "D:\AIAppData\AutoTasks\AutoCheckin\Doubao\doubao_checkin.ps1" -Force
 ```
 
+> TRAE 也可以直接双击 `TraeWork\run_checkin.cmd`（显示结果并停留，方便肉眼看）；`run_checkin.cmd -q` 为静默形态。
+> 二者等价，`run_checkin.cmd` 只是薄包装。
+
 ## 九、前置条件
 
 - 机器 00:05 开机 + 已登录（交互式会话）+ 联网；关机日由 `StartWhenAvailable` 在开机登录后补跑。
 - 锁屏状态（未登录）不发起——任务 `LogonType=Interactive`，需交互式会话。
-- `config.local.json` 需存在且路径有效（`python` / `signinScript` / `nodeExe` / `doubaoScript` / `doubaoNode` / `doubaoExe` / `traeExe`），模板见 `config.local.example.json`。
+- `config.local.json` 需存在且路径有效：`python` / `signinScript` / `doubaoScript` / `doubaoNode` / `doubaoExe` / `workbuddyExe`，模板见 `config.local.example.json`。
+  > `nodeExe` / `traeExe` 已于 **2026-12-01** 从模板移除：TRAE 改 Python 版后不再需要 node 与客户端 exe，两个键已无任何脚本读取（本机 `config.local.json` 里若仍残留，留着无影响）。
 
 ## 十、已知问题与修复记录
 
@@ -162,9 +172,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "D:\AIAppData\AutoTasks\Auto
 | 2026-11-01 | 豆包互斥锁用 `Global\` 在受限令牌下会抛异常 | 改 `Local\`，且锁不可用时降级继续 |
 | 2026-11-01 | `run-task` 子进程 `WaitForExit()` 无限等待 | 加 25min 超时 + 按进程树强杀（exit=124） |
 | 2026-11-01 | WorkBuddy 偶发 PermissionError / 代理变量字典冲突 | 失败重试 1 次 + 自身清理代理变量 + 两路取 JSON |
+| 2026-11-13 | 豆包失败：服务端把入口从「免费用豆包」改成「免费用豆包工作」 | `signinEntryText` 改前缀匹配（数组），不再写死全等 |
+| 2026-12-01 | WorkBuddy 断签 5 天（11-26 起）：5.12.1 启动器往 stdout 打 `activation-log` 污染 helper JSON | 同步上游 `886d329`（localhost 1830 行 → 3195 行），`doctor` 确认 `versioned_runtime: true` |
+| 2026-12-01 | TRAE 断签 5 天（11-27 起）：仅读 accessToken 无续期 + 目录迁移 + 11-18 账号并入豆包 | 换 `vendor/trae-checkin`（refreshToken 链式续期 + 设备 ECDSA 证明），删 `checkin.js`，`run_checkin.cmd` 转调 `trae_task.ps1` |
 
 ## 十一、安全
 
 - 全程只读本机登录态，不修改、不删除、不外传；脚本不打印真实 token / uid。
-- `vendor/` 下两个后端均为 MIT 开源，本地只做了最小改动（豆包：`ANCHORS.signinEntryText` 一处；WorkBuddy：无改动）。
+- `vendor/` 下后端均为 MIT 开源：豆包（bluechonk）、WorkBuddy（88lin）、TRAE（L0NE-6）。本地只做了最小改动（豆包：`ANCHORS.signinEntryText` 一处；WorkBuddy / TRAE：无改动，均为上游原样同步）。
 - 豆包命令行不落凭据：CDP 只操作已登录客户端，密钥材料不经过本仓库。

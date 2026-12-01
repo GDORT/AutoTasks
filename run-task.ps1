@@ -252,7 +252,14 @@ foreach ($t in $targets) {
             # .ps1 任务可能因为残留的 0 而被记成 OK，掩盖失败。
             # 现在：先清空历史值，执行后用 Get-Variable 判断本次是否真的被赋值。
             $global:LASTEXITCODE = $null
-            $outBuf = & $t.command 2>&1
+            # [FIX-A4 2026-12-01] `& $t.command` 只能执行**单个命令名/token**，把注册表里的
+            #   复合命令串（如 "& '.\AutoCDriveMonitor\check.ps1'"）整串当成命令名去解析，
+            #   于是必报「无法将 "& '.\AutoCDriveMonitor\check.ps1'" 项识别为 cmdlet」。
+            #   实测 2026-12-01 20:45 的 [cdrive-monthly] FAIL exit=1 就是这个原因
+            #   （automation 沙箱走 --in-process，而计划任务走 spawn 分支所以不受影响，
+            #    造成「同一任务两条触发源一成一败」）。
+            #   改用 scriptblock 重新解析命令串，等价于 spawn 分支的 -Command 语义。
+            $outBuf = & ([scriptblock]::Create($t.command)) 2>&1
             $exitCode = 0
             $le = Get-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue
             if ($le -and $null -ne $le.Value) { $exitCode = [int]$le.Value }

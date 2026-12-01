@@ -2,28 +2,33 @@
 setlocal
 
 REM ============================================
-REM TRAE SOLO CN daily auto check-in launcher
+REM TRAE daily auto check-in - manual entry
+REM
 REM Usage:
 REM   run_checkin.cmd          run manually, show result and stay open
-REM   run_checkin.cmd -q       silent (used by Task Scheduler), exits immediately
-REM Result is printed and also logged by checkin.js into ..\logs\workbuddy_trae_checkin.log
+REM   run_checkin.cmd -q       silent, exits immediately
+REM
+REM Backend: trae_task.ps1 -> vendor\trae-checkin\trae_checkin.py
+REM Note: checkin.js was removed on 2026-12-01. It only read the accessToken
+REM       (no refresh) so it broke every 14 days, and its hardcoded node paths
+REM       pointed at the retired "TRAE SOLO CN" install directory.
 REM ============================================
 
-set "NODE_EXE=C:\Users\GD\AppData\Roaming\TRAE SOLO CN\ModularData\ai-agent\vm\tools\node\node.exe"
-if not exist "%NODE_EXE%" set "NODE_EXE=D:\Programs\TRAE SOLO CN\TRAE SOLO CN.exe"
+set "PS_EXE=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+set "TASK=%~dp0trae_task.ps1"
 
-if not exist "%NODE_EXE%" (
-  echo ERROR: Node runtime not found. Edit NODE_EXE in run_checkin.cmd.
+if not exist "%TASK%" (
+  echo ERROR: trae_task.ps1 not found next to this script.
   pause
   exit /b 1
 )
 
 if /i "%~1"=="-q" (
-  "%NODE_EXE%" "%~dp0checkin.js"
+  "%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -File "%TASK%"
   exit /b %errorlevel%
 )
 
-"%NODE_EXE%" "%~dp0checkin.js"
+"%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -File "%TASK%"
 echo.
 echo Press any key to close...
 pause>nul

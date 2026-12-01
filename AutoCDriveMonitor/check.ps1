@@ -19,7 +19,7 @@ if ($deltaMatch.Success -and $deltaMatch.Groups['v'].Value -ne 'NA') {
     $deltaMB = [double]$deltaMatch.Groups['v'].Value
     $deltaKnown = $true
 }
-$over3G = ($deltaKnown -and $deltaMB -gt 3072)
+$over3G = ($scanOut -match 'ALERT=YES')
 
 # 降级时数据面不可信（DELTA_MB=NA），不静默放过，单独标注
 $degraded = ($scanOut -match 'MODE=degraded')
@@ -55,4 +55,10 @@ Write-Output "CHECK_OVER3G=$over3G"
 Write-Output "CHECK_DEGRADED=$degraded"
 Write-Output "CHECK_ALERT=$($reasons.Count -gt 0)"
 Write-Output "CHECK_REASONS=$($reasons -join '; ')"
-exit 0
+Write-Output "CHECK_SCAN_EXIT=$scanExit"
+
+# [FIX-A2 2026-12-01] 传播 scan.ps1 的失败退出码。
+#   旧实现末尾无条件 exit 0，把 scan.ps1 的「落盘失败(3)」「降级(4)」全部吞掉 ——
+#   run-task 只见 exit 0 就记 ok，状态表长期显绿。2026-12-01 20:45 那次
+#   「0 新增 / 0 文件」正是这样瞒过去的（实际 Everything GUI 未运行，全部查询失败）。
+exit $scanExit

@@ -108,7 +108,14 @@ function Get-DoubaoCount {
 
 function Stop-Doubao {
   if ((Get-DoubaoCount) -eq 0) { return }
-  & taskkill /IM Doubao.exe /F 2>$null | Out-Null
+  # taskkill 对「已在退出中」的进程会返回 "could not be terminated" 并写 stderr。
+  # 在 $ErrorActionPreference='Stop' 下这会被当成终止错误 → 中断 finally → exit $exitCode 不执行
+  # → 脚本以 exit=1 结束，把「签到成功」改写成失败（2026-11-08 00:07 实测：日志已写 OK，
+  # 任务层却记 FAIL，进而触发平台侧无意义补跑）。收尾失败只应记 WARN，不得改写签到结论。
+  $__prev = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try { & taskkill /IM Doubao.exe /F 2>&1 | Out-Null } catch { }
+  finally { $ErrorActionPreference = $__prev }
   Start-Sleep -Milliseconds 1200
 }
 
@@ -412,22 +419,28 @@ try {
 }
 finally {
   # ---- 4) 收尾：无条件执行（成功/失败/超时/异常都走这里）----
-  $before     = Get-DoubaoCount
-  Stop-Doubao
-  $deskClosed = Close-BotDesktop $deskHandle
-  $deskGone   = Test-BotDesktopGone
-  $left       = Get-DoubaoCount
-  $cost       = [int]((Get-Date) - $t0).TotalSeconds
+  # 再包一层：收尾本身出任何岔子都不许改写上面的 $exitCode，
+  # 否则「签到成功但清理失败」会被报成签到失败。
+  try {
+    $before     = Get-DoubaoCount
+    Stop-Doubao
+    $deskClosed = Close-BotDesktop $deskHandle
+    $deskGone   = Test-BotDesktopGone
+    $left       = Get-DoubaoCount
+    $cost       = [int]((Get-Date) - $t0).TotalSeconds
 
-  if ($deskGone)       { $deskState = '桌面对象已销毁' }
-  elseif ($deskClosed) { $deskState = '桌面句柄已释放，但桌面仍被窗口占用' }
-  else                 { $deskState = '桌面句柄释放失败' }
+    if ($deskGone)       { $deskState = '桌面对象已销毁' }
+    elseif ($deskClosed) { $deskState = '桌面句柄已释放，但桌面仍被窗口占用' }
+    else                 { $deskState = '桌面句柄释放失败' }
 
-  if ($left -eq 0 -and $deskGone) {
-    Write-Log 'INFO' "收尾：豆包进程 $before -> 0，$deskState，本次耗时 ${cost}s"
-  }
-  else {
-    Write-Log 'WARN' "收尾不干净：豆包残留 $left 个进程，$deskState（下次运行会先结束残留）"
+    if ($left -eq 0 -and $deskGone) {
+      Write-Log 'INFO' "收尾：豆包进程 $before -> 0，$deskState，本次耗时 ${cost}s"
+    }
+    else {
+      Write-Log 'WARN' "收尾不干净：豆包残留 $left 个进程，$deskState（下次运行会先结束残留）"
+    }
+  } catch {
+    Write-Log 'WARN' "收尾异常（不影响签到结论）：$($_.Exception.Message)"
   }
 
   if ($haveLock) { try { [void]$mutex.ReleaseMutex() } catch { } }
